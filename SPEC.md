@@ -1117,32 +1117,57 @@ replaces `ITER_ISEC`, `HETVAR_FILTER`, `EAGLE_PHASING`, and `INDEX_PHASED` (the 
 smaller-cohort phasing this repo built), and `TANGENT_XY`/`SEGMENT` are replaced outright by the
 `manifest → … → combine` total-copy chain and `segment-allelic`/`absolute-cn`.
 
-What `iconicc-cohort` still needs from us, per tumor, is an **allelic-counts file**: per-site
-tumor REF/ALT read depth at confident germline het sites. `R/allelic_input.R` already supports
-two input shapes — `hartwig` (AMBER BAF table, het-called from the normal channel's BAF/depth)
-and `gel` (Canvas `VFResults`, already het-filtered, tumor REF/ALT counts only, no het-calling
-applied). Our existing `QUERY_HET_AD`/`AC_CALC` pairing already produces this exact shape —
-`Het_info` (CHROM/POS/REF/ALT) plus `allelic_depth` (tumor REF/ALT counts) — using **genotype-based**
-het-calling from the joint-genotyped germline VCF, which is a stronger het call than AMBER's
-BAF heuristic.
+What `iconicc-cohort` still needs from us, per tumor, is an **allelic-counts file**: raw,
+site-level tumor REF/ALT read depth at confident germline het sites, *before* any binning.
+`R/allelic_input.R` already supports two input shapes — `hartwig` (AMBER BAF table, het-called
+from the normal channel's BAF/depth) and `gel` (Canvas `VFResults`: six columns `chrom, pos,
+ref, alt, count_ref, count_alt`, already het-filtered, tumor REF/ALT counts only, no het-calling
+applied).
 
-Per §15.6, `bin/ac_calc.R` itself retires along with the other two R scripts — this repo keeps
-no R code at all going forward. So the reshaping into `iconicc-cohort`'s allelic-counts shape
-is not a step this repo performs; it is a **new input-format branch in `iconicc-cohort`'s own
-`R/allelic_input.R`**, reading this repo's raw `bcftools query` output (`QUERY_HET_AD`'s
-`Het_info`/`.AD.`/`.phasedGT.` files) directly, the cross-repo analog of the existing `hartwig`/
-`gel` branches. `R/allelic_input.R`'s own design note — `"Adding a site means adding a branch
-here, not touching a stage"` — means this is a contained, low-risk ask of the colleague who
-owns `iconicc-cohort`, not a change to any of its pipeline stages.
+**`bin/ac_calc.R` does much more than reshape, and almost none of it is still needed.** Reading
+it in full: it bins the tumor's read-depth counts into `desired_binsize` windows and normalizes
+them (`aggregate_into_bins`, duplicating what total-copy normalization already does elsewhere);
+it joins that against the Eagle-phased genotype (`phased_GT`, from our own now-retiring
+`EAGLE_PHASING`) to orient each het site's REF/ALT counts onto a haplotype (`AD1`/`AD2`); and it
+bins those oriented counts into the *same* windows to produce per-bin allele fractions
+(`AF1`/`AF2`) — this is exactly `iconicc-cohort`'s own `allelic-fractions` stage (`docs/allelic-
+copy-number.md`: "Allele fractions per bin, joined to total copy"), using `iconicc-cohort`'s own
+(cohort-wide, Hartwig-validated) phasing in place of our local Eagle run. **None of the binning,
+normalizing, or phase-orienting logic in `bin/ac_calc.R` needs to survive — it is superseded
+wholesale by `iconicc-cohort`'s `allelic-fractions`/`segment-allelic` stages**, which do the same
+computation from raw per-site counts, downstream of its own phasing. The only genuinely
+load-bearing thing this repo still does is the het call itself (confident GT=het & AD≥5 both
+alleles, in the normal — see `HETVAR_FILTER` below) plus reading the tumor's REF/ALT depth at
+those sites — i.e., exactly the `gel` format's six columns, nothing more.
+
+That raw extraction needs **no R at all**: a single `bcftools query` against `HETVAR_FILTER`'s
+output, scoped to the tumor sample —
+
+```
+bcftools query -s "$tumor_sm" -f '%CHROM\t%POS\t%REF\t%ALT{0}\t[%AD{0}]\t[%AD{1}]\n' "$het_vcf"
+```
+
+— emits `chrom, pos, ref, alt, count_ref, count_alt` directly, matching the `gel` format
+verbatim (confirm the header-row/no-header expectation and multi-allelic `ALT{0}` handling
+against `.read_allelic_gel` before relying on this — `R/allelic_input.R` renames columns by
+*position*, not by header text, which is promising but not yet verified against a real file).
+So **no cross-repo change to `iconicc-cohort`'s `R/allelic_input.R` is needed either** — reusing
+the existing `gel` branch verbatim removes that item from §15.7's open list entirely.
 
 So the het-calling half of today's chain — determining which germline sites are heterozygous
-from the joint VCF, then querying tumor depth at them — still belongs to this repo, as
-**bcftools-only** Nextflow processes (see §15.6). `SEGMENT`, `TANGENT_XY`, `ITER_ISEC`,
-`HETVAR_FILTER`, `EAGLE_PHASING`, and `INDEX_PHASED` do not survive. `SUBSET_PAIR_VCF` and
-`FILTER_VARIANTS` likely still survive in a reduced form, feeding a genotype-based het call that
-is thinner than today's full ISEC/HETVAR chain since it no longer needs to produce an
-Eagle2-ready phased VCF — only a sites list. `QUERY_HET_AD` survives, retargeted to hand its raw
-`bcftools query` output straight to `iconicc-cohort` rather than to `AC_CALC`, which is deleted.
+from the joint VCF, then reading tumor depth at them — still belongs to this repo, as
+**bcftools-only** Nextflow processes (see §15.6), now considerably thinner than today's:
+`SUBSET_PAIR_VCF` and `FILTER_VARIANTS` survive unchanged (pair subsetting, depth pre-filter).
+`HETVAR_FILTER` survives unchanged (the authoritative het call: `GT=het` and `AD≥5` on both
+alleles, in the normal) — this was wrongly listed as retiring in an earlier draft of this
+section; it is the one step nothing downstream replaces. `ITER_ISEC` (the 1000G-panel site
+intersection) becomes **optional**, not required: `iconicc-cohort`'s own `prepare-sites`/
+`sample-vcf` stages re-intersect against the same panel internally regardless of what we send,
+so `ITER_ISEC` buys only a possible performance win (fewer rows reaching the per-sample query
+and the handoff to `iconicc-cohort`), not correctness — see §15.7 for the open question of
+whether to keep it. `EAGLE_PHASING`, `INDEX_PHASED`, `QUERY_HET_AD` (in its current three-file,
+per-chromosome form), and `AC_CALC`/`bin/ac_calc.R` do not survive, replaced by the one-line
+query above, run once per tumor (per chromosome group if scattering is kept) and concatenated.
 
 ### 15.3 Read-counts input compatibility
 
@@ -1201,6 +1226,13 @@ the wrapper, not glossed over as if it were a single automatic run. This is new 
 implementation detail — the colleague who owns `iconicc-cohort` validation already does this
 inspection manually and should define what "good enough to segment" looks like for this cohort.
 
+**Decided for v1**: `segment.k_autox`/`segment.k_chry` take a **config default**, not a
+per-run manual pick — no automated elbow-style best-`k` detection from `sn_summary` yet. Always
+leave the manual override available: rerunning `run-all --from segment` with a different `k` is
+cheap (§15.4's stage order already makes this a plain rerun, not a new design). Whether an
+automatic elbow-plot-style `k` selection is worth building is deferred until there is a real
+run's `sn_summary` to look at — not decided analytically.
+
 ### 15.6 Dependency model
 
 `iconicc-cohort` is pinned as an external package/container dependency, not vendored into this
@@ -1238,12 +1270,22 @@ resolved.
 
 ### 15.7 Open items
 
-- **New `iconicc-cohort` allelic-counts adapter branch**: a cross-repo ask of the colleague —
-  add a format reading this repo's raw `bcftools query` output directly in `R/allelic_input.R`
-  (§15.2) — not something this repo can implement itself once it keeps no R of its own.
-- **Reduced het-calling chain**: exact shape of the retained `SUBSET_PAIR_VCF`/`FILTER_VARIANTS`/
-  het-site-list step once it no longer needs to emit an Eagle2-ready phased VCF — needs its own
-  scoping pass before an implementation plan is written.
+- **Verify the `gel`-format handoff against a real file** (§15.2): confirm `bcftools query`'s
+  one-line output is accepted by `.read_allelic_gel` as-is (header row or none, `ALT{0}` on
+  multi-allelic sites, chromosome naming) before an implementation plan relies on it.
+- **Keep or drop `ITER_ISEC`** (§15.2): the 1000G-panel site intersection is no longer needed
+  for correctness (`iconicc-cohort` re-intersects against its own panel internally), only
+  possibly for performance. Needs a real-data row-count/runtime comparison, not a guess, and
+  folds into the next item regardless.
+- **Does the retained het-calling chain still need per-chromosome-group scattering** (§14):
+  `ITER_ISEC` and `EAGLE_PHASING` — the two steps that actually justified scattering against the
+  1000G panel and Eagle2 — are gone or optional. `HETVAR_FILTER` plus the one-line query may run
+  fine unscattered; needs its own scoping pass, informed by the `ITER_ISEC` question above,
+  before an implementation plan is written.
+- **Phase 2 Nextflow process granularity**: leaning toward mirroring today's convention — one
+  process (or scattered group) per `iconicc-cohort` CLI stage, the way `TANGENT_XY`/`SEGMENT`
+  wrap `bin/tangent.R`/`bin/segment.R` today — but open to a coarser grouping if that proves
+  simpler once the stage list (§15.4) is actually wired up.
 - **Cirro Sheet schema and population mechanism, for both sheets** (§15.4): exact columns for
   the Phase 1 launch-input sheet and the Phase 1-completion/Phase-2-input sheet; who/what adds
   rows to each (manual entry, an upstream LIMS export, the pipeline itself via the Cirro Python
