@@ -1191,12 +1191,22 @@ be added as new samples arrive rather than hand-assembling a CSV per launch. `st
 one-off file. On completion, Phase 1 writes one row per subject to a **second** Cirro project
 Sheet: participant ID, sex, tumor/normal read-counts paths, joint VCF path. Cirro Sheets (not
 `structuredInputs`, which only consumes a sheet or dataset picker — it does not accumulate
-across runs on its own) are the accumulation mechanism for this second sheet too: rows are
-added per-completion, either by the pipeline itself via the Cirro Python SDK or by a small
-post-run step, so the cohort sample sheet grows automatically as subjects are processed, with
-no manual backfill step once a cohort matures. This also decouples cadence: Phase 1 runs
-per-subject as data arrives; Phase 2 reruns against however much of the Sheet is accumulated
-when the colleague chooses to run it.
+across runs on its own) are the accumulation mechanism for this second sheet too, so the cohort
+sample sheet grows automatically as subjects are processed, with no manual backfill step once a
+cohort matures. This also decouples cadence: Phase 1 runs per-subject as data arrives; Phase 2
+reruns against however much of the Sheet is accumulated when the colleague chooses to run it.
+
+**Writing rows is not something the pipeline does itself.** Checked against Cirro's own
+documentation (`docs.cirro.bio/apps/overview/`): a Dataset App — what a Nextflow pipeline run
+is, from Cirro's point of view — runs sandboxed inside Cirro with only the viewing user's
+download access and explicitly "cannot call the Cirro API, read sheets, run pipelines, open
+workspaces, or change any data." Writing a Sheet row needs a registered **OAuth custom-
+integration app** — code that runs on its own infrastructure, outside Cirro, under its own
+registered, admin-approved identity, calling the Cirro API/Python SDK. So Phase 1 does **not**
+write its own completion row as a pipeline step; a separate small external script/service,
+watching for completed Phase 1 datasets and appending their row via the SDK, does. The exact
+SDK call for appending/writing a Sheet row, and what triggers that external script (a webhook on
+dataset completion, a poll, a manual step), are not yet confirmed — see §15.7.
 
 **Phase 2 — new `iconicc-cohort` wrapper pipeline.** A new Nextflow subworkflow/pipeline
 decomposing `iconicc-cohort`'s CLI stages into processes, the same way `TANGENT_XY` and
@@ -1293,10 +1303,14 @@ resolved.
   process (or scattered group) per `iconicc-cohort` CLI stage, the way `TANGENT_XY`/`SEGMENT`
   wrap `bin/tangent.R`/`bin/segment.R` today — but open to a coarser grouping if that proves
   simpler once the stage list (§15.4) is actually wired up.
-- **Cirro Sheet schema and population mechanism, for both sheets** (§15.4): exact columns for
-  the Phase 1 launch-input sheet and the Phase 1-completion/Phase-2-input sheet; who/what adds
-  rows to each (manual entry, an upstream LIMS export, the pipeline itself via the Cirro Python
-  SDK) — not yet designed.
+- **Cirro Sheet schema, for both sheets** (§15.4): exact columns for the Phase 1 launch-input
+  sheet and the Phase 1-completion/Phase-2-input sheet — not yet designed.
+- **The external completion-sheet writer** (§15.4): confirmed it cannot be a pipeline step (a
+  Cirro Dataset App cannot call the Cirro API at all); needs its own small OAuth
+  custom-integration app/script. Still open: the exact Python SDK call for writing/appending a
+  Sheet row (the `programmatic-access` doc search that would confirm this overflowed to a
+  scratchpad file that was not yet read in full), and what triggers the script — a webhook on
+  dataset completion, a poll, or a manual step after each Phase 1 run.
 - **ECR image build/publish/versioning** (§15.6): still needs the colleague conversation; blocks
   pinning a specific tag/digest for Phase 2's processes the way this repo pins other containers.
 - **`iconicc-cohort` going public, and adding it as a git submodule** (§15.6): depends on the
