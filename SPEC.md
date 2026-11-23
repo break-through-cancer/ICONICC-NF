@@ -1201,7 +1201,19 @@ inspection manually and should define what "good enough to segment" looks like f
 `iconicc-cohort` is pinned as an external package/container dependency, not vendored into this
 repo's source tree. Decided concretely: **this repo stops keeping R scripts in `bin/` for CNV
 entirely and uses `iconicc-cohort`'s own Rscripts exclusively**, run from a single Docker image
-the colleague builds from the `iconicc-cohort` repo and publishes to this org's ECR. `params.cnv_r_container`
+the colleague builds from the `iconicc-cohort` repo and publishes to this org's ECR.
+
+`iconicc-cohort` (`github.com/beroukhim-lab/iconicc-cohort`) is currently **private**. Until it
+is made public, this repo's only dependency on it is the ECR image reference — no git submodule,
+since a submodule pointing at a private repo breaks for any clone (CI included) that lacks
+access to it. Once `iconicc-cohort` goes public, add it as a **git submodule**, pinned to a
+specific commit, so its source, docs, and R tests are browsable from inside this repo's
+checkout — the runtime dependency stays the ECR image either way; the submodule is for source
+visibility, not for building the image from this repo. This is a scheduling dependency on the
+colleague's own timeline for making the repo public, not something this repo can act on
+unilaterally.
+
+`params.cnv_r_container`
 (this repo's own R container, see §7) retires along with the three R scripts it ran
 (`bin/tangent.R`, `bin/segment.R`, `bin/ac_calc.R`), which are deleted outright, not kept
 around as dead code. Every Phase 2 process that needs R runs the colleague's ECR image and
@@ -1231,6 +1243,9 @@ resolved.
   itself via the Cirro Python SDK or a separate small automation does it — not yet designed.
 - **ECR image build/publish/versioning** (§15.6): still needs the colleague conversation; blocks
   pinning a specific tag/digest for Phase 2's processes the way this repo pins other containers.
+- **`iconicc-cohort` going public, and adding it as a git submodule** (§15.6): depends on the
+  colleague's own timeline, not this repo's work; until then this repo depends on it only
+  through the ECR image.
 - **Cohort-size bootstrap mechanics**: when a cohort is considered large/diverse enough to switch
   `total_copy.source` from `external` to `internal` (self-built panel) for a given run — a
   judgment call for whoever operates this pipeline, not something to hardcode a threshold for.
