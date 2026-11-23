@@ -1157,12 +1157,17 @@ plan, per this repo's own standing practice of verifying rather than assuming.
 
 ### 15.4 Two-phase pipeline split
 
-**Phase 1 — `joint_genotyping` (unchanged).** `SAMPLESHEET_TO_PAIRS → SAMPLE_READ_COUNTS →
-SAMPLE_GERMLINE_CALLING → JOINT_GENOTYPING`, as today. On completion, write one row per subject
-to a Cirro project Sheet: participant ID, sex, tumor/normal read-counts paths, joint VCF path.
-Cirro Sheets (not `structuredInputs`, which only consumes a sheet or dataset picker — it does
-not accumulate across runs on its own) are the accumulation mechanism: rows are added
-per-completion, either by the pipeline itself via the Cirro Python SDK or by a small
+**Phase 1 — `joint_genotyping`.** `SAMPLESHEET_TO_PAIRS → SAMPLE_READ_COUNTS →
+SAMPLE_GERMLINE_CALLING → JOINT_GENOTYPING`, as today, except its own launch-time input also
+moves onto Cirro Sheets: the flat CSV samplesheet described in §11.2 (`patient, sample, sex,
+status, cram, crai, …`) becomes a project Sheet instead of a per-run uploaded file, so rows can
+be added as new samples arrive rather than hand-assembling a CSV per launch. `structuredInputs`
+(§13) still supplies the launch form, importing its rows from that Sheet rather than from a
+one-off file. On completion, Phase 1 writes one row per subject to a **second** Cirro project
+Sheet: participant ID, sex, tumor/normal read-counts paths, joint VCF path. Cirro Sheets (not
+`structuredInputs`, which only consumes a sheet or dataset picker — it does not accumulate
+across runs on its own) are the accumulation mechanism for this second sheet too: rows are
+added per-completion, either by the pipeline itself via the Cirro Python SDK or by a small
 post-run step, so the cohort sample sheet grows automatically as subjects are processed, with
 no manual backfill step once a cohort matures. This also decouples cadence: Phase 1 runs
 per-subject as data arrives; Phase 2 reruns against however much of the Sheet is accumulated
@@ -1239,8 +1244,10 @@ resolved.
 - **Reduced het-calling chain**: exact shape of the retained `SUBSET_PAIR_VCF`/`FILTER_VARIANTS`/
   het-site-list step once it no longer needs to emit an Eagle2-ready phased VCF — needs its own
   scoping pass before an implementation plan is written.
-- **Cirro Sheet schema and population mechanism**: exact columns, and whether Phase 1 writes rows
-  itself via the Cirro Python SDK or a separate small automation does it — not yet designed.
+- **Cirro Sheet schema and population mechanism, for both sheets** (§15.4): exact columns for
+  the Phase 1 launch-input sheet and the Phase 1-completion/Phase-2-input sheet; who/what adds
+  rows to each (manual entry, an upstream LIMS export, the pipeline itself via the Cirro Python
+  SDK) — not yet designed.
 - **ECR image build/publish/versioning** (§15.6): still needs the colleague conversation; blocks
   pinning a specific tag/digest for Phase 2's processes the way this repo pins other containers.
 - **`iconicc-cohort` going public, and adding it as a git submodule** (§15.6): depends on the
