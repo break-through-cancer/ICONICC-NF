@@ -1124,20 +1124,25 @@ and `gel` (Canvas `VFResults`, already het-filtered, tumor REF/ALT counts only, 
 applied). Our existing `QUERY_HET_AD`/`AC_CALC` pairing already produces this exact shape —
 `Het_info` (CHROM/POS/REF/ALT) plus `allelic_depth` (tumor REF/ALT counts) — using **genotype-based**
 het-calling from the joint-genotyped germline VCF, which is a stronger het call than AMBER's
-BAF heuristic. The `gel` format's six columns (`chrom, pos, ref, alt, count_ref, count_alt`,
-already het-filtered) match this output directly: reshaping `AC_CALC`'s output into that layout
-(or adding a third, named adapter branch to `allelic_input.R` if the committee prefers an
-explicit format name over overloading `gel`) needs no change to `iconicc-cohort` itself per
-`R/allelic_input.R`'s own design note (`"Adding a site means adding a branch here, not touching
-a stage."`).
+BAF heuristic.
+
+Per §15.6, `bin/ac_calc.R` itself retires along with the other two R scripts — this repo keeps
+no R code at all going forward. So the reshaping into `iconicc-cohort`'s allelic-counts shape
+is not a step this repo performs; it is a **new input-format branch in `iconicc-cohort`'s own
+`R/allelic_input.R`**, reading this repo's raw `bcftools query` output (`QUERY_HET_AD`'s
+`Het_info`/`.AD.`/`.phasedGT.` files) directly, the cross-repo analog of the existing `hartwig`/
+`gel` branches. `R/allelic_input.R`'s own design note — `"Adding a site means adding a branch
+here, not touching a stage"` — means this is a contained, low-risk ask of the colleague who
+owns `iconicc-cohort`, not a change to any of its pipeline stages.
 
 So the het-calling half of today's chain — determining which germline sites are heterozygous
-from the joint VCF, then querying tumor depth at them — still belongs to this repo. `SEGMENT`,
-`TANGENT_XY`, `ITER_ISEC`, `HETVAR_FILTER`, `EAGLE_PHASING`, and `INDEX_PHASED` do not survive.
-`SUBSET_PAIR_VCF` and `FILTER_VARIANTS` likely still survive in a reduced form, feeding a
-genotype-based het call that is thinner than today's full ISEC/HETVAR chain since it no longer
-needs to produce an Eagle2-ready phased VCF — only a sites list. `QUERY_HET_AD`/`AC_CALC` survive,
-retargeted to emit `iconicc-cohort`'s allelic-counts shape instead of this repo's own ad hoc one.
+from the joint VCF, then querying tumor depth at them — still belongs to this repo, as
+**bcftools-only** Nextflow processes (see §15.6). `SEGMENT`, `TANGENT_XY`, `ITER_ISEC`,
+`HETVAR_FILTER`, `EAGLE_PHASING`, and `INDEX_PHASED` do not survive. `SUBSET_PAIR_VCF` and
+`FILTER_VARIANTS` likely still survive in a reduced form, feeding a genotype-based het call that
+is thinner than today's full ISEC/HETVAR chain since it no longer needs to produce an
+Eagle2-ready phased VCF — only a sites list. `QUERY_HET_AD` survives, retargeted to hand its raw
+`bcftools query` output straight to `iconicc-cohort` rather than to `AC_CALC`, which is deleted.
 
 ### 15.3 Read-counts input compatibility
 
@@ -1194,25 +1199,38 @@ inspection manually and should define what "good enough to segment" looks like f
 ### 15.6 Dependency model
 
 `iconicc-cohort` is pinned as an external package/container dependency, not vendored into this
-repo's source tree — consistent with the earlier direction in this design thread. Codebase and
-Docker container consolidation between the two repos is a real, outstanding prerequisite, not
-yet resolved in detail: which container(s) Phase 2's processes run in, how `iconicc-cohort`'s
-own container is built/published/versioned for this org's registry, and how its R dependencies
-coexist with this repo's existing R containers (`iconicc-cnv-r` et al., see §7) all need a
-follow-up conversation and are out of scope for this section beyond naming them.
+repo's source tree. Decided concretely: **this repo stops keeping R scripts in `bin/` for CNV
+entirely and uses `iconicc-cohort`'s own Rscripts exclusively**, run from a single Docker image
+the colleague builds from the `iconicc-cohort` repo and publishes to this org's ECR. `params.cnv_r_container`
+(this repo's own R container, see §7) retires along with the three R scripts it ran
+(`bin/tangent.R`, `bin/segment.R`, `bin/ac_calc.R`), which are deleted outright, not kept
+around as dead code. Every Phase 2 process that needs R runs the colleague's ECR image and
+calls into `iconicc-cohort`'s CLI (`iconicc-cohort <stage> --config …`) or its exported R
+functions directly — this repo authors no new R of its own for CNV math.
+
+The processes that remain in §15.2's retained het-calling chain (`SUBSET_PAIR_VCF`,
+`FILTER_VARIANTS`, the reduced site-list step, `QUERY_HET_AD`) stay on the existing
+`bcftools` biocontainer (see the module listing in §15.2) — they are shell/`bcftools`, not R,
+so this decision does not touch them.
+
+Still outstanding: the ECR image's build/publish/versioning process (whose CI builds it, how
+this repo pins a specific tag/digest the way it pins other containers, see §7), and the cross-repo
+contribution of the new allelic-counts input-format branch in `iconicc-cohort`'s
+`R/allelic_input.R` (§15.2) — both need the colleague conversation and are named here, not
+resolved.
 
 ### 15.7 Open items
 
-- **Allelic-counts adapter naming**: reuse the `gel` format verbatim (already het-filtered,
-  matching shape) versus adding a new named branch to `R/allelic_input.R` for clarity — a small
-  decision for whoever implements §15.2, not an architectural one.
+- **New `iconicc-cohort` allelic-counts adapter branch**: a cross-repo ask of the colleague —
+  add a format reading this repo's raw `bcftools query` output directly in `R/allelic_input.R`
+  (§15.2) — not something this repo can implement itself once it keeps no R of its own.
 - **Reduced het-calling chain**: exact shape of the retained `SUBSET_PAIR_VCF`/`FILTER_VARIANTS`/
   het-site-list step once it no longer needs to emit an Eagle2-ready phased VCF — needs its own
   scoping pass before an implementation plan is written.
 - **Cirro Sheet schema and population mechanism**: exact columns, and whether Phase 1 writes rows
   itself via the Cirro Python SDK or a separate small automation does it — not yet designed.
-- **Container/codebase consolidation** (§15.6): still needs the colleague conversation; blocks
-  finalizing exactly how Phase 2's processes are containerized.
+- **ECR image build/publish/versioning** (§15.6): still needs the colleague conversation; blocks
+  pinning a specific tag/digest for Phase 2's processes the way this repo pins other containers.
 - **Cohort-size bootstrap mechanics**: when a cohort is considered large/diverse enough to switch
   `total_copy.source` from `external` to `internal` (self-built panel) for a given run — a
   judgment call for whoever operates this pipeline, not something to hardcode a threshold for.
