@@ -1276,7 +1276,14 @@ resolved.
 - **Keep or drop `ITER_ISEC`** (§15.2): the 1000G-panel site intersection is no longer needed
   for correctness (`iconicc-cohort` re-intersects against its own panel internally), only
   possibly for performance. Needs a real-data row-count/runtime comparison, not a guess, and
-  folds into the next item regardless.
+  folds into the next item regardless. **Not coupled to `total_copy.source: external` vs.
+  `internal`** — checked `iconicc-cohort`'s docs directly: every `external`/`internal` mention
+  (`docs/allelic-copy-number.md:§Total copy: internal or external`, `docs/configuration.md`) is
+  scoped to the total-copy bins/segments handoff (`aggregate-total`/`split-total-seg`) and never
+  to `prepare-sites`/`sample-vcf`/phasing. The total-copy PON (panel of normals, for TangentXY's
+  SVD) and the 1000G genotypes panel (for phasing site intersection) are two unrelated "panels";
+  bootstrapping with an external PON for total copy has no bearing on whether `ITER_ISEC` is
+  needed for the allelic chain.
 - **Does the retained het-calling chain still need per-chromosome-group scattering** (§14):
   `ITER_ISEC` and `EAGLE_PHASING` — the two steps that actually justified scattering against the
   1000G panel and Eagle2 — are gone or optional. `HETVAR_FILTER` plus the one-line query may run
