@@ -1069,3 +1069,153 @@ direction: lowering it without evidence risks more `task.attempt` OOM-retry cycl
 shard now that there are more shards to retry; raising it without evidence spends more
 of the shared queue's memory budget than a small (2-sample) GATK call may need. Revisit
 once a real scattered run gives actual per-shard memory data.
+
+## 15. Cohort-Batch CNV via iconicc-cohort (Phase 4)
+
+### 15.1 Decision: full replacement, not a legacy/cohort toggle
+
+A colleague built `iconicc-cohort` (`https://github.com/beroukhim-lab/iconicc-cohort`, package
+`iconicc` v0.2.0, authored by Shahab Sarmashghi, same methodological lineage as this repo's own
+`bin/tangent.R`/`bin/segment.R`/`bin/ac_calc.R`, which Sarmashghi co-authored). It is a
+config-driven, containerized, cohort-mode reimplementation of both ICONICC halves — total copy
+number (TangentXY + CBS) and allelic copy number (Eagle2 phasing + allele-ratio segmentation) —
+validated bit-identical against a 329-sample TCGA cohort and against Hartwig's own reference
+outputs, and already deployed at Genomics England.
+
+Decided, after a colleague conversation: **replace this pipeline's current per-pair,
+static-panel-of-normals CNV implementation with `iconicc-cohort` entirely — total copy number
+and allelic copy number both — rather than keep the two as a toggle-selected pair of parallel
+implementations.** `iconicc-cohort` supports supplying an externally built panel of normals
+(`total_copy.source: external`) for total copy number when a self-built cohort panel is not yet
+available — this is the bootstrap path for early cohort sizes or a standalone run, not a second
+implementation to maintain.
+
+This replaces the earlier three-option comparison in this design thread (legacy-forever,
+two-way split, three-way split with a toggle): once there is one implementation, not two, there
+is no toggle to build and no legacy finishing path to keep alive for eventual retirement.
+
+### 15.2 What of today's `CNV_CORE` survives
+
+`subworkflows/local/cnv_core/main.nf` today chains `SUBSET_PAIR_VCF → FILTER_VARIANTS →
+ITER_ISEC → HETVAR_FILTER → EAGLE_PHASING → INDEX_PHASED → QUERY_HET_AD → AC_CALC` (allelic
+branch) and `TANGENT_XY` (total-copy branch, static external PON), converging at `SEGMENT`.
+
+Reading `iconicc-cohort`'s own stage contracts (`R/stages.R`, `R/phasing_vcf.R`,
+`docs/allelic-copy-number.md`) shows its allelic stage order is:
+
+```
+prepare-sites -> sample-vcf -> merge-cohort -> phase-cohort -> split-phased ->
+aggregate-total -> split-total-seg -> allelic-fractions -> segment-allelic -> absolute-cn
+```
+
+`stage_sample_vcf` (`R/phasing_vcf.R`) builds each tumor's heterozygous-site VCF directly from
+its **allelic-counts file** (het sites intersected against the panel's own usable sites from
+`prepare-sites`), then `merge-cohort`/`phase-cohort` phase the whole cohort at once with Eagle2
+against the NYGC 30x 1000 Genomes panel. This means `iconicc-cohort` does its own complete,
+cohort-wide phasing — it needs no germline VCF and no pre-phased sites from us. It fully
+replaces `ITER_ISEC`, `HETVAR_FILTER`, `EAGLE_PHASING`, and `INDEX_PHASED` (the per-pair,
+smaller-cohort phasing this repo built), and `TANGENT_XY`/`SEGMENT` are replaced outright by the
+`manifest → … → combine` total-copy chain and `segment-allelic`/`absolute-cn`.
+
+What `iconicc-cohort` still needs from us, per tumor, is an **allelic-counts file**: per-site
+tumor REF/ALT read depth at confident germline het sites. `R/allelic_input.R` already supports
+two input shapes — `hartwig` (AMBER BAF table, het-called from the normal channel's BAF/depth)
+and `gel` (Canvas `VFResults`, already het-filtered, tumor REF/ALT counts only, no het-calling
+applied). Our existing `QUERY_HET_AD`/`AC_CALC` pairing already produces this exact shape —
+`Het_info` (CHROM/POS/REF/ALT) plus `allelic_depth` (tumor REF/ALT counts) — using **genotype-based**
+het-calling from the joint-genotyped germline VCF, which is a stronger het call than AMBER's
+BAF heuristic. The `gel` format's six columns (`chrom, pos, ref, alt, count_ref, count_alt`,
+already het-filtered) match this output directly: reshaping `AC_CALC`'s output into that layout
+(or adding a third, named adapter branch to `allelic_input.R` if the committee prefers an
+explicit format name over overloading `gel`) needs no change to `iconicc-cohort` itself per
+`R/allelic_input.R`'s own design note (`"Adding a site means adding a branch here, not touching
+a stage."`).
+
+So the het-calling half of today's chain — determining which germline sites are heterozygous
+from the joint VCF, then querying tumor depth at them — still belongs to this repo. `SEGMENT`,
+`TANGENT_XY`, `ITER_ISEC`, `HETVAR_FILTER`, `EAGLE_PHASING`, and `INDEX_PHASED` do not survive.
+`SUBSET_PAIR_VCF` and `FILTER_VARIANTS` likely still survive in a reduced form, feeding a
+genotype-based het call that is thinner than today's full ISEC/HETVAR chain since it no longer
+needs to produce an Eagle2-ready phased VCF — only a sites list. `QUERY_HET_AD`/`AC_CALC` survive,
+retargeted to emit `iconicc-cohort`'s allelic-counts shape instead of this repo's own ad hoc one.
+
+### 15.3 Read-counts input compatibility
+
+`iconicc-cohort`'s total-copy chain (`manifest → read-counts → …`) reads raw GATK
+`CollectReadCounts` TSVs directly (`R/read_counts.R:read_gatk_counts`, `skip = 'CONTIG'`,
+columns `CONTIG/START/END/COUNT`) — the same format this repo's `SAMPLE_READ_COUNTS` module
+already produces and that `bin/tangent.R` already consumes. The `DESCRIPTION` file states the
+package normalizes "from GATK CollectReadCounts coverage" directly, consistent with this.
+Treated as a strong assumption given the shared authorship and matching format, not yet
+empirically verified — confirm with one real file before relying on it in the implementation
+plan, per this repo's own standing practice of verifying rather than assuming.
+
+### 15.4 Two-phase pipeline split
+
+**Phase 1 — `joint_genotyping` (unchanged).** `SAMPLESHEET_TO_PAIRS → SAMPLE_READ_COUNTS →
+SAMPLE_GERMLINE_CALLING → JOINT_GENOTYPING`, as today. On completion, write one row per subject
+to a Cirro project Sheet: participant ID, sex, tumor/normal read-counts paths, joint VCF path.
+Cirro Sheets (not `structuredInputs`, which only consumes a sheet or dataset picker — it does
+not accumulate across runs on its own) are the accumulation mechanism: rows are added
+per-completion, either by the pipeline itself via the Cirro Python SDK or by a small
+post-run step, so the cohort sample sheet grows automatically as subjects are processed, with
+no manual backfill step once a cohort matures. This also decouples cadence: Phase 1 runs
+per-subject as data arrives; Phase 2 reruns against however much of the Sheet is accumulated
+when the colleague chooses to run it.
+
+**Phase 2 — new `iconicc-cohort` wrapper pipeline.** A new Nextflow subworkflow/pipeline
+decomposing `iconicc-cohort`'s CLI stages into processes, the same way `TANGENT_XY` and
+`SEGMENT` wrap `bin/tangent.R`/`bin/segment.R` today: each per-chromosome/per-sample stage
+(`manifest`, `read-counts`, `sample-stats`, `prepare`, `svd`, `project`, `evaluate`, `segment`,
+`combine`, `prepare-sites`, `sample-vcf`, `merge-cohort`, `phase-cohort`, `split-phased`,
+`aggregate-total`, `split-total-seg`, `allelic-fractions`, `segment-allelic`, `absolute-cn`)
+becomes a Nextflow process or a scattered group of them, driven by the Cirro project Sheet as
+its sample sheet input. A thinner, retargeted `QUERY_HET_AD`/`AC_CALC` (see §15.2) runs ahead
+of Phase 2 — either as a tail of Phase 1 or as Phase 2's own first stage — to produce each
+tumor's allelic-counts file from the joint VCF plus per-sample read counts.
+
+This keeps the earlier two-phase intuition from this design thread (a shared upstream stage
+feeding a replaceable CNV finishing stage) but resolves it to two phases, not three — because
+there is only one CNV implementation now, not a legacy/cohort fork to keep separate.
+
+### 15.5 Human-in-the-loop k-selection checkpoint (new operational step)
+
+`iconicc-cohort`'s total-copy chain is not fully automatic end to end: **two-phase k-selection**
+requires a human to inspect `04_evaluation/sn_summary_genome_<bin>kb.tsv` (signal/noise/SNR per
+compartment, per candidate SVD rank `k`) and choose `segment.k_autox`/`segment.k_chry` before
+`segment` will run — `run-all` **errors at `segment`** if `k` is not already set, by design
+(`docs/total-copy.md:§Two-phase k-selection`). Today's pipeline has no equivalent manual gate
+anywhere. Phase 2 needs this reflected as a real two-stage Cirro launch (`run-all --through
+evaluate`, human reviews, then `run-all --from segment`) or an explicit pause/resume point in
+the wrapper, not glossed over as if it were a single automatic run. This is new process, not an
+implementation detail — the colleague who owns `iconicc-cohort` validation already does this
+inspection manually and should define what "good enough to segment" looks like for this cohort.
+
+### 15.6 Dependency model
+
+`iconicc-cohort` is pinned as an external package/container dependency, not vendored into this
+repo's source tree — consistent with the earlier direction in this design thread. Codebase and
+Docker container consolidation between the two repos is a real, outstanding prerequisite, not
+yet resolved in detail: which container(s) Phase 2's processes run in, how `iconicc-cohort`'s
+own container is built/published/versioned for this org's registry, and how its R dependencies
+coexist with this repo's existing R containers (`iconicc-cnv-r` et al., see §7) all need a
+follow-up conversation and are out of scope for this section beyond naming them.
+
+### 15.7 Open items
+
+- **Allelic-counts adapter naming**: reuse the `gel` format verbatim (already het-filtered,
+  matching shape) versus adding a new named branch to `R/allelic_input.R` for clarity — a small
+  decision for whoever implements §15.2, not an architectural one.
+- **Reduced het-calling chain**: exact shape of the retained `SUBSET_PAIR_VCF`/`FILTER_VARIANTS`/
+  het-site-list step once it no longer needs to emit an Eagle2-ready phased VCF — needs its own
+  scoping pass before an implementation plan is written.
+- **Cirro Sheet schema and population mechanism**: exact columns, and whether Phase 1 writes rows
+  itself via the Cirro Python SDK or a separate small automation does it — not yet designed.
+- **Container/codebase consolidation** (§15.6): still needs the colleague conversation; blocks
+  finalizing exactly how Phase 2's processes are containerized.
+- **Cohort-size bootstrap mechanics**: when a cohort is considered large/diverse enough to switch
+  `total_copy.source` from `external` to `internal` (self-built panel) for a given run — a
+  judgment call for whoever operates this pipeline, not something to hardcode a threshold for.
+- **GEL's Singularity/LSF deployment notes** (`docs/deployment-gel.md`) are a precedent for
+  running `iconicc-cohort` at cohort scale, not a constraint on this port, which stays on AWS
+  Batch per the earlier HealthOmics-vs-Batch discussion in this thread.
