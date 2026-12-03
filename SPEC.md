@@ -1176,9 +1176,10 @@ query above, run once per tumor (per chromosome group if scattering is kept) and
 columns `CONTIG/START/END/COUNT`) — the same format this repo's `SAMPLE_READ_COUNTS` module
 already produces and that `bin/tangent.R` already consumes. The `DESCRIPTION` file states the
 package normalizes "from GATK CollectReadCounts coverage" directly, consistent with this.
-Treated as a strong assumption given the shared authorship and matching format, not yet
-empirically verified — confirm with one real file before relying on it in the implementation
-plan, per this repo's own standing practice of verifying rather than assuming.
+**Verified** against a real run's output (Cirro dataset `7f8935b2-b9fd-46e5-ae2b-8fd8c75e3981`,
+`data/gather_read_counts/*_counts.txt`): the file's header row, after the SAM-style `@HD`/`@SQ`
+block, is `CONTIG\tSTART\tEND\tCOUNT` — an exact match to `read_gatk_counts`'s `skip = 'CONTIG'`
+contract, not merely a plausible inference from shared authorship.
 
 ### 15.4 Two-phase pipeline split
 
@@ -1296,9 +1297,15 @@ resolved.
   needed for the allelic chain.
 - **Does the retained het-calling chain still need per-chromosome-group scattering** (§14):
   `ITER_ISEC` and `EAGLE_PHASING` — the two steps that actually justified scattering against the
-  1000G panel and Eagle2 — are gone or optional. `HETVAR_FILTER` plus the one-line query may run
-  fine unscattered; needs its own scoping pass, informed by the `ITER_ISEC` question above,
-  before an implementation plan is written.
+  1000G panel and Eagle2 — are gone or optional. Per PR #1's own real-run timing data, those two
+  steps were also the *only* slow part of the old chain (63.7 min and 65.7 min respectively for
+  all 23 chromosomes sequentially); `HETVAR_FILTER`/`INDEX_PHASED` stayed single-task deliberately
+  at 3.8 min/0.8 min combined, on the judgment that scattering them would cost more in overhead
+  than it saves. With `ITER_ISEC`/`EAGLE_PHASING` gone or optional, the remaining chain
+  (`SUBSET_PAIR_VCF`/`FILTER_VARIANTS`/`HETVAR_FILTER` plus the new one-line `bcftools query`)
+  was never the slow part — real evidence leans toward dropping scattering here entirely, not
+  carrying it forward speculatively. Still needs its own scoping pass, informed by the
+  `ITER_ISEC` question above, before an implementation plan is written.
 - **Phase 2 Nextflow process granularity**: leaning toward mirroring today's convention — one
   process (or scattered group) per `iconicc-cohort` CLI stage, the way `TANGENT_XY`/`SEGMENT`
   wrap `bin/tangent.R`/`bin/segment.R` today — but open to a coarser grouping if that proves
