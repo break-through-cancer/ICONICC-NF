@@ -1,6 +1,7 @@
 {
   "form": {
     "type": "object",
+    "required": ["input"],
     "properties": {
       "input": {
         "title": "Samplesheet",
@@ -109,6 +110,7 @@
       "schema": {
         "title": "Samplesheet",
         "type": "array",
+        "minItems": 1,
         "items": {
           "type": "object",
           "properties": {
