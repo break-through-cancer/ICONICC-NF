@@ -405,15 +405,22 @@ columns below are the actual, current contract.
   not sarek's `XX`/`XY`, to avoid a needless translation layer downstream in the R scripts,
   which already expect `male`/`female`), `status` (`0`=normal, `1`=tumor): required on every
   row, sarek-identical semantics.
-- `cram`/`crai`: required on every row — the `sarek_align` output this pipeline has always
-  consumed (SPEC.md §1, §5). **Column names are a convention, not a format check**: the
-  samplesheet parser only verifies the path is non-empty, and every consumer downstream
+- `cram`/`crai`: required on every row, **or `bam`/`bai` as aliases** — exactly one pair, not
+  both (`validateSamplesheetRow` in `subworkflows/local/samplesheet_to_pairs/main.nf` falls
+  back to `row.bam`/`row.bai` when `row.cram`/`row.crai` is empty). The `sarek_align` output
+  this pipeline has always consumed is CRAM (SPEC.md §1, §5); the `bam`/`bai` alias exists
+  for the Cirro launch form (§13.2), whose auto-populate-from-folder feature only pairs a
+  data file with its index for the literal column-name pairs `bam`/`bai` and `cram`/`crai` —
+  a single column accepting either format broke that auto-pairing, confirmed against the real
+  form. **Column names are a convention, not a format check** once a path reaches this far:
+  the samplesheet parser only verifies the path is non-empty, and every consumer downstream
   (`GATK -I`/`--read-index`, Parabricks' `--in-bam`) detects BAM vs. CRAM from the file's
   own header, not its name or extension — confirmed directly in the code
-  (`modules/local/collect_read_counts.nf`, `modules/nf-core/parabricks/haplotypecaller/main.nf`).
-  **Not yet confirmed by an actual run**: both attempts to exercise this live (via Cirro,
-  §13.2) failed in the Cirro-side preprocess step before Nextflow ever executed, so this is
-  still a code-read conclusion, not an empirically validated one.
+  (`modules/local/collect_read_counts.nf`, `modules/nf-core/parabricks/haplotypecaller/main.nf`)
+  and by an offline `nf-test` (`tests/subworkflows/samplesheet_to_pairs.nf.test`) exercising
+  the `bam`/`bai` alias end-to-end through `SAMPLESHEET_TO_PAIRS`. **Not yet confirmed by an
+  actual Cirro-launched run**: a live run was in flight using the single-column design at the
+  time of this rewrite; the `bam`/`bai`-column-split form itself hasn't had its own live test.
 
 Schema validation (**resolved**): hand-rolled Groovy inside the `SAMPLESHEET_TO_PAIRS`
 subworkflow (`subworkflows/local/samplesheet_to_pairs/main.nf`), not a JSON-Schema file.
@@ -813,15 +820,21 @@ preprocess script has no way to work around an ingest type that doesn't associat
 to samples, regardless of how correct its own path-matching regex is.
 
 **New design**: the launch form's `input` field becomes a `structuredInputs` samplesheet
-table instead, with one row per sample and the same six columns
-(`patient, sample, sex, status, cram, crai`) `SAMPLESHEET_TO_PAIRS` has always expected.
-Each `cram`/`crai` cell is a file picker over the whole project (`format: file-path`),
-so the person picks the actual file directly — there is no file-to-sample association to
-depend on at all, Cirro's or otherwise. This is also where the BAM/CRAM acceptance
-confirmed in §11.2 earns its keep: the `cram` cell's `pattern` matches `\.(bam|cram)$`
-and the `crai` cell's matches `\.(bam\.bai|cram\.crai)$`, so the picker surfaces either
-format and the column titles say so explicitly, rather than the column name implying
-CRAM-only.
+table instead, with one row per sample, each file cell a picker over the whole project
+(`format: file-path`) — there is no file-to-sample association to depend on at all,
+Cirro's or otherwise, since the person picks the actual file directly.
+
+**Eight columns on the form, not six**: `patient, sample, sex, status, bam, bai, cram, crai`
+— `bam`/`bai` and `cram`/`crai` as two separate column pairs, not one generic pair
+(`§11.2`'s Groovy-level alias accepts either). **Tried the single-pair version first**
+(one `cram` cell with `pattern: \.(bam|cram)$`, one `crai` cell matching both index
+suffixes) and reverted after testing the real form: Cirro's auto-populate-from-folder
+feature pairs a data file with its index only for the literal column-name pairs `bam`/`bai`
+and `cram`/`crai` — there's no generic "this column is that column's index" mechanism — so
+a `.bam` picked into the single `cram` column left its `.bam.bai` unpaired, added as a
+spurious extra row instead of filling `crai` on the same row. Splitting into both literal
+pairs (neither individually `required` at the schema level, since a row fills exactly one)
+restores that auto-pairing for both formats, at the cost of two more columns on the form.
 
 This also retires the "two places, same rules" validation-duplication tradeoff the old
 design accepted deliberately: `preprocess.py` re-implemented `SAMPLESHEET_TO_PAIRS`'s own

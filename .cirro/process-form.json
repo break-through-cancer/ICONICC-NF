@@ -137,22 +137,36 @@
               "enum": ["0", "1"],
               "enumNames": ["Normal (0)", "Tumor (1)"]
             },
+            "bam": {
+              "type": "string",
+              "format": "file-path",
+              "title": "Aligned BAM",
+              "description": "The sample's recalibrated alignment, if BAM. Fill this pair OR the CRAM pair, not both.",
+              "pattern": "\\.bam$"
+            },
+            "bai": {
+              "type": "string",
+              "format": "file-path",
+              "title": "BAM index",
+              "description": "Index for the BAM above.",
+              "pattern": "\\.bam\\.bai$"
+            },
             "cram": {
               "type": "string",
               "format": "file-path",
-              "title": "Aligned file (BAM or CRAM)",
-              "description": "The sample's recalibrated alignment. Either CRAM or BAM is accepted -- GATK/Parabricks detect the format from the file's own header, not its name.",
-              "pattern": "\\.(bam|cram)$"
+              "title": "Aligned CRAM",
+              "description": "The sample's recalibrated alignment, if CRAM. Fill this pair OR the BAM pair, not both.",
+              "pattern": "\\.cram$"
             },
             "crai": {
               "type": "string",
               "format": "file-path",
-              "title": "Index (.bai or .crai)",
-              "description": "Index for the file above -- a .bam.bai for a BAM, a .cram.crai for a CRAM.",
-              "pattern": "\\.(bam\\.bai|cram\\.crai)$"
+              "title": "CRAM index",
+              "description": "Index for the CRAM above.",
+              "pattern": "\\.cram\\.crai$"
             }
           },
-          "required": ["patient", "sample", "sex", "status", "cram", "crai"]
+          "required": ["patient", "sample", "sex", "status"]
         }
       }
     }
