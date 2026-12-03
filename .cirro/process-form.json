@@ -107,6 +107,7 @@
   "structuredInputs": {
     "samplesheet": {
       "fileFormat": "CSV",
+      "defaultSourceFile": "samplesheet.csv",
       "schema": {
         "title": "Samplesheet",
         "type": "array",

@@ -826,15 +826,34 @@ Cirro's or otherwise, since the person picks the actual file directly.
 
 **Eight columns on the form, not six**: `patient, sample, sex, status, bam, bai, cram, crai`
 — `bam`/`bai` and `cram`/`crai` as two separate column pairs, not one generic pair
-(`§11.2`'s Groovy-level alias accepts either). **Tried the single-pair version first**
-(one `cram` cell with `pattern: \.(bam|cram)$`, one `crai` cell matching both index
-suffixes) and reverted after testing the real form: Cirro's auto-populate-from-folder
-feature pairs a data file with its index only for the literal column-name pairs `bam`/`bai`
-and `cram`/`crai` — there's no generic "this column is that column's index" mechanism — so
-a `.bam` picked into the single `cram` column left its `.bam.bai` unpaired, added as a
-spurious extra row instead of filling `crai` on the same row. Splitting into both literal
-pairs (neither individually `required` at the schema level, since a row fills exactly one)
-restores that auto-pairing for both formats, at the cost of two more columns on the form.
+(`§11.2`'s Groovy-level alias accepts either). **Tried the single-pair version first** (one
+`cram` cell with `pattern: \.(bam|cram)$`, one `crai` cell matching both index suffixes)
+and reverted after testing the real form — but the real cause, confirmed across two
+different real datasets, turned out to be unrelated to column naming or pattern design at
+all: **Cirro's "populate from folder" auto-fill does not sort files into columns by
+pattern in the first place.** It lists every file found in the picked folder as its own
+row under the *first* file-type column declared in the schema, full stop — on one dataset
+this put a `.bam.bai` under "Aligned BAM" as a spurious row instead of pairing it into
+`crai`/`bai` on the same row as its `.bam`; on a second, unrelated dataset it put a GATK
+BQSR `.table` file (not an alignment file at all) under the same "Aligned BAM" column.
+Splitting into two literal pairs was a reasonable first hypothesis but doesn't fix this —
+kept anyway since it's still the right schema for aliasing BAM/CRAM at the Groovy level,
+just not a fix for the auto-fill behavior itself.
+
+**The actual fix: `defaultSourceFile`.** Set to `"samplesheet.csv"` on the `structuredInputs`
+entry, this tells Cirro's launch form that browsing to a dataset containing a file by that
+exact name should read it directly as the table's rows, rather than scanning the folder's
+files and guessing. This is a different code path from the broken auto-fill above — it
+reads an already-correct CSV's literal values, no per-file role inference involved — so an
+input dataset prepared with a `samplesheet.csv` alongside its BAM/CRAM files populates the
+launch-form table correctly. **Not yet confirmed live** (same docs-access limitation noted
+below); this is the documented behavior per Cirro's own structured-input mechanism, not
+something reverse-engineered the way the broken auto-fill heuristic was.
+
+This still leaves the `samplesheet.csv` itself as something someone has to assemble and
+keep current by hand for each input dataset — the persistent, auto-accumulating project
+Sheet envisioned in §15.4 (so nobody maintains that CSV manually) remains a separate, open
+piece of work, not something `defaultSourceFile` does on its own.
 
 This also retires the "two places, same rules" validation-duplication tradeoff the old
 design accepted deliberately: `preprocess.py` re-implemented `SAMPLESHEET_TO_PAIRS`'s own
@@ -1405,9 +1424,14 @@ resolved.
   simpler once the stage list (§15.4) is actually wired up.
 - **Cirro Sheet schema, for both sheets** (§15.4): exact columns for the Phase 1 launch-input
   sheet (a persistent, importable Sheet — distinct from the per-run `structuredInputs` table now
-  implemented, §13.2) and the Phase 1-completion/Phase-2-input sheet — not yet designed. (An
-  earlier note here about a `paired_dnaseq` Sheet in this project turned out to be test data, not
-  a real precedent — disregard.)
+  implemented, §13.2) and the Phase 1-completion/Phase-2-input sheet — not yet designed. **Partial
+  progress**: `defaultSourceFile: "samplesheet.csv"` is now wired (§13.2), so an input dataset
+  prepared with a correctly-filled `samplesheet.csv` alongside its BAM/CRAM files populates the
+  launch form without the broken per-file auto-fill — but something still has to assemble and
+  keep that CSV current for each dataset by hand. The persistent, auto-accumulating Sheet (so
+  nobody maintains it manually) is the part still open. (An earlier note here about a
+  `paired_dnaseq` Sheet in this project turned out to be test data, not a real precedent —
+  disregard.)
 - **The external completion-sheet writer** (§15.4): confirmed it cannot be a pipeline step (a
   Cirro Dataset App cannot call the Cirro API at all); needs its own small OAuth
   custom-integration app/script. **The exact SDK call is now confirmed** (see §15.4) —
