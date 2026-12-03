@@ -399,7 +399,13 @@ PT01,PT01_tumor_B,female,1,s3://.../PT01_tumor_B.recal.cram,s3://.../PT01_tumor_
   which already expect `male`/`female`), `status` (`0`=normal, `1`=tumor): required on every
   row, sarek-identical semantics.
 - `cram`/`crai`: required on every row — the `sarek_align` output this pipeline has always
-  consumed (SPEC.md §1, §5).
+  consumed (SPEC.md §1, §5). **Column names are a convention, not a format check**: the
+  samplesheet parser only verifies the path is non-empty, and every consumer downstream
+  (`GATK -I`/`--read-index`, Parabricks' `--in-bam`) detects BAM vs. CRAM from the file's
+  own header, not its name or extension — confirmed directly in the code
+  (`modules/local/collect_read_counts.nf`, `modules/nf-core/parabricks/haplotypecaller/main.nf`),
+  and empirically, by running a real BAM pair through these columns. A `.bam`+`.bam.bai`
+  pair works exactly like a `.cram`+`.cram.crai` pair.
 - `joint_vcf`/`joint_vcf_index`: **required on tumor rows, ignored on normal rows.**
   Transitional — joint-genotyping is pairwise per patient (§5: "feed it just the one
   patient's two samples per pipeline run", not cohort-wide), so a patient with 3 tumors
