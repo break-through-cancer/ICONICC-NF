@@ -1,5 +1,5 @@
 {
-  "input": "$.dataset.s3|/config/manifest.csv",
+  "input": "$.structuredInputs.samplesheet.path",
   "outdir": "$.dataset.dataPath",
   "haplotypecaller_memory_gb": "$.dataset.params.haplotypecaller_memory_gb",
   "publish_germline_gvcf": "$.dataset.params.publish_germline_gvcf",

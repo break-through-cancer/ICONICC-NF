@@ -2,6 +2,11 @@
   "form": {
     "type": "object",
     "properties": {
+      "input": {
+        "title": "Samplesheet",
+        "type": "string",
+        "schema": "samplesheet"
+      },
       "haplotypecaller_memory_gb": {
         "title": "HaplotypeCaller memory override (GB)",
         "type": "integer",
@@ -97,5 +102,57 @@
       }
     }
   },
-  "ui": {}
+  "ui": {},
+  "structuredInputs": {
+    "samplesheet": {
+      "fileFormat": "CSV",
+      "schema": {
+        "title": "Samplesheet",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "patient": {
+              "type": "string",
+              "title": "Patient",
+              "description": "Groups a patient's normal and tumor rows for pairing.",
+              "pattern": "^\\S+$"
+            },
+            "sample": {
+              "type": "string",
+              "title": "Sample",
+              "description": "Sample ID, unique within the samplesheet.",
+              "pattern": "^\\S+$"
+            },
+            "sex": {
+              "type": "string",
+              "title": "Sex",
+              "enum": ["female", "male"]
+            },
+            "status": {
+              "type": "string",
+              "title": "Status",
+              "enum": ["0", "1"],
+              "enumNames": ["Normal (0)", "Tumor (1)"]
+            },
+            "cram": {
+              "type": "string",
+              "format": "file-path",
+              "title": "Aligned file (BAM or CRAM)",
+              "description": "The sample's recalibrated alignment. Either CRAM or BAM is accepted -- GATK/Parabricks detect the format from the file's own header, not its name.",
+              "pattern": "\\.(bam|cram)$"
+            },
+            "crai": {
+              "type": "string",
+              "format": "file-path",
+              "title": "Index (.bai or .crai)",
+              "description": "Index for the file above -- a .bam.bai for a BAM, a .cram.crai for a CRAM.",
+              "pattern": "\\.(bam\\.bai|cram\\.crai)$"
+            }
+          },
+          "required": ["patient", "sample", "sex", "status", "cram", "crai"]
+        }
+      }
+    }
+  }
 }
