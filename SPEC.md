@@ -846,9 +846,10 @@ exact name should read it directly as the table's rows, rather than scanning the
 files and guessing. This is a different code path from the broken auto-fill above — it
 reads an already-correct CSV's literal values, no per-file role inference involved — so an
 input dataset prepared with a `samplesheet.csv` alongside its BAM/CRAM files populates the
-launch-form table correctly. **Not yet confirmed live** (same docs-access limitation noted
-below); this is the documented behavior per Cirro's own structured-input mechanism, not
-something reverse-engineered the way the broken auto-fill heuristic was.
+launch-form table correctly. **Confirmed live**: wrote a `samplesheet.csv` (paths relative
+to the dataset's own `data/` root, e.g. `data/<sample>.bam`) onto a real test dataset and
+browsing to it on the launch form populated both rows correctly — `patient`, `sample`,
+`sex`, `status`, and the right `bam`/`bai` file per row, no manual correction needed.
 
 This still leaves the `samplesheet.csv` itself as something someone has to assemble and
 keep current by hand for each input dataset — the persistent, auto-accumulating project
