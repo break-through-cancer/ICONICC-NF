@@ -1205,9 +1205,14 @@ workspaces, or change any data." Writing a Sheet row needs a registered **OAuth 
 integration app** — code that runs on its own infrastructure, outside Cirro, under its own
 registered, admin-approved identity, calling the Cirro API/Python SDK. So Phase 1 does **not**
 write its own completion row as a pipeline step; a separate small external script/service,
-watching for completed Phase 1 datasets and appending their row via the SDK, does. The exact
-SDK call for appending/writing a Sheet row, and what triggers that external script (a webhook on
-dataset completion, a poll, a manual step), are not yet confirmed — see §15.7.
+watching for completed Phase 1 datasets and appending their row via the SDK, does. **The exact
+SDK call is now confirmed**, read directly from the installed `cirro` Python SDK
+(`cirro/sdk/sheet.py`, `cirro/sdk/project.py`): `project.get_sheet_by_name("<sheet>")` returns a
+`DataPortalSheet`, and `sheet.insert_rows([{"column": "value", ...}])` appends rows, each a plain
+dict of column name to value — e.g. `sheet.insert_rows([{"participant_id": p, "sex": s,
+"tumor_counts": t_path, "normal_counts": n_path, "joint_vcf": vcf_path}])`. What still isn't
+settled is what triggers that external script — a webhook on dataset completion, a poll, or a
+manual step — see §15.7.
 
 **Phase 2 — new `iconicc-cohort` wrapper pipeline.** A new Nextflow subworkflow/pipeline
 decomposing `iconicc-cohort`'s CLI stages into processes, the same way `TANGENT_XY` and
@@ -1286,15 +1291,21 @@ resolved.
   multi-allelic sites, chromosome naming) before an implementation plan relies on it.
 - **Keep or drop `ITER_ISEC`** (§15.2): the 1000G-panel site intersection is no longer needed
   for correctness (`iconicc-cohort` re-intersects against its own panel internally), only
-  possibly for performance. Needs a real-data row-count/runtime comparison, not a guess, and
-  folds into the next item regardless. **Not coupled to `total_copy.source: external` vs.
-  `internal`** — checked `iconicc-cohort`'s docs directly: every `external`/`internal` mention
+  possibly for performance. **Not coupled to `total_copy.source: external` vs. `internal`** —
+  checked `iconicc-cohort`'s docs directly: every `external`/`internal` mention
   (`docs/allelic-copy-number.md:§Total copy: internal or external`, `docs/configuration.md`) is
   scoped to the total-copy bins/segments handoff (`aggregate-total`/`split-total-seg`) and never
   to `prepare-sites`/`sample-vcf`/phasing. The total-copy PON (panel of normals, for TangentXY's
   SVD) and the 1000G genotypes panel (for phasing site intersection) are two unrelated "panels";
   bootstrapping with an external PON for total copy has no bearing on whether `ITER_ISEC` is
-  needed for the allelic chain.
+  needed for the allelic chain. **Real-data timing now in hand**, pulled from this repo's own
+  last production run on Cirro (dataset `7f8935b2-b9fd-46e5-ae2b-8fd8c75e3981`, trace/tasks
+  summaries): with the scatter-gather design already live (8 chromosome-group chunks), `ITER_ISEC`
+  ran a median 737 s / p95 860 s per chunk, and `EAGLE_PHASING` a median 670 s / p95 1,990 s per
+  chunk — consistent with PR #1's own sequential-chromosome figures (63.7 min / 65.7 min total)
+  once divided across 8 parallel chunks. This is wall-clock-per-chunk, not the row-count
+  comparison a keep/drop decision also wants — that still needs its own check once a test run
+  exists with `ITER_ISEC` actually skipped.
 - **Does the retained het-calling chain still need per-chromosome-group scattering** (§14):
   `ITER_ISEC` and `EAGLE_PHASING` — the two steps that actually justified scattering against the
   1000G panel and Eagle2 — are gone or optional. Per PR #1's own real-run timing data, those two
@@ -1311,13 +1322,22 @@ resolved.
   wrap `bin/tangent.R`/`bin/segment.R` today — but open to a coarser grouping if that proves
   simpler once the stage list (§15.4) is actually wired up.
 - **Cirro Sheet schema, for both sheets** (§15.4): exact columns for the Phase 1 launch-input
-  sheet and the Phase 1-completion/Phase-2-input sheet — not yet designed.
+  sheet and the Phase 1-completion/Phase-2-input sheet — not yet designed. **Found a real
+  precedent worth reconciling, not blindly copying**: this project already has a `paired_dnaseq`
+  Sheet (45 rows, `default` namespace) that looks like it's meant to serve this exact launch-input
+  role, but its actual columns — `patient_id, tumor_sample, normal_sample, tumor_fastq_1,
+  tumor_fastq_2, normal_fastq_1, normal_fastq_2, status (enum: pending/running/done/failed),
+  notes` — disagree with §11.2's documented CSV schema (`patient, sample, sex, status, cram,
+  crai, joint_vcf, joint_vcf_index`) on two points: it takes raw FASTQs, not CRAM/CRAI, and it
+  has no `sex` column at all. Worth asking which one actually reflects current practice before
+  designing the new Sheet off either — this may be an older/parallel sheet predating §11.2's
+  CRAM-based schema, or §11.2 may itself be stale.
 - **The external completion-sheet writer** (§15.4): confirmed it cannot be a pipeline step (a
   Cirro Dataset App cannot call the Cirro API at all); needs its own small OAuth
-  custom-integration app/script. Still open: the exact Python SDK call for writing/appending a
-  Sheet row (the `programmatic-access` doc search that would confirm this overflowed to a
-  scratchpad file that was not yet read in full), and what triggers the script — a webhook on
-  dataset completion, a poll, or a manual step after each Phase 1 run.
+  custom-integration app/script. **The exact SDK call is now confirmed** (see §15.4) —
+  `project.get_sheet_by_name(...)` then `sheet.insert_rows([{...}])`, read directly from the
+  installed `cirro` SDK source. Still open: what triggers the script — a webhook on dataset
+  completion, a poll, or a manual step after each Phase 1 run.
 - **ECR image build/publish/versioning** (§15.6): still needs the colleague conversation; blocks
   pinning a specific tag/digest for Phase 2's processes the way this repo pins other containers.
 - **`iconicc-cohort` going public, and adding it as a git submodule** (§15.6): depends on the
