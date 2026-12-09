@@ -405,22 +405,19 @@ columns below are the actual, current contract.
   not sarek's `XX`/`XY`, to avoid a needless translation layer downstream in the R scripts,
   which already expect `male`/`female`), `status` (`0`=normal, `1`=tumor): required on every
   row, sarek-identical semantics.
-- `cram`/`crai`: required on every row, **or `bam`/`bai` as aliases** — exactly one pair, not
-  both (`validateSamplesheetRow` in `subworkflows/local/samplesheet_to_pairs/main.nf` falls
-  back to `row.bam`/`row.bai` when `row.cram`/`row.crai` is empty). The `sarek_align` output
-  this pipeline has always consumed is CRAM (SPEC.md §1, §5); the `bam`/`bai` alias exists
-  for the Cirro launch form (§13.2), whose auto-populate-from-folder feature only pairs a
-  data file with its index for the literal column-name pairs `bam`/`bai` and `cram`/`crai` —
-  a single column accepting either format broke that auto-pairing, confirmed against the real
-  form. **Column names are a convention, not a format check** once a path reaches this far:
-  the samplesheet parser only verifies the path is non-empty, and every consumer downstream
-  (`GATK -I`/`--read-index`, Parabricks' `--in-bam`) detects BAM vs. CRAM from the file's
-  own header, not its name or extension — confirmed directly in the code
+- `cram`/`crai`: required on every row. **Column names are a convention, not a format
+  check**: the samplesheet parser only verifies the path is non-empty, and every consumer
+  downstream (`GATK -I`/`--read-index`, Parabricks' `--in-bam`) detects BAM vs. CRAM from
+  the file's own header, not its name or extension — confirmed directly in the code
   (`modules/local/collect_read_counts.nf`, `modules/nf-core/parabricks/haplotypecaller/main.nf`)
-  and by an offline `nf-test` (`tests/subworkflows/samplesheet_to_pairs.nf.test`) exercising
-  the `bam`/`bai` alias end-to-end through `SAMPLESHEET_TO_PAIRS`. **Not yet confirmed by an
-  actual Cirro-launched run**: a live run was in flight using the single-column design at the
-  time of this rewrite; the `bam`/`bai`-column-split form itself hasn't had its own live test.
+  and by an offline `nf-test` (`tests/subworkflows/samplesheet_to_pairs.nf.test`) running a
+  `.bam`+`.bam.bai` pair through these same columns end-to-end through
+  `SAMPLESHEET_TO_PAIRS`. The `sarek_align` output this pipeline has always consumed is CRAM
+  (SPEC.md §1, §5); BAM is accepted for ad hoc or externally sourced alignments. A brief
+  detour split this into separate `bam`/`bai` and `cram`/`crai` column pairs on the Cirro
+  form, hoping it would let Cirro's auto-populate-from-folder feature pair a data file with
+  its index — see §13.2 for why that hope didn't pan out and the columns were collapsed back
+  to one generic pair.
 
 Schema validation (**resolved**): hand-rolled Groovy inside the `SAMPLESHEET_TO_PAIRS`
 subworkflow (`subworkflows/local/samplesheet_to_pairs/main.nf`), not a JSON-Schema file.
@@ -824,21 +821,24 @@ table instead, with one row per sample, each file cell a picker over the whole p
 (`format: file-path`) — there is no file-to-sample association to depend on at all,
 Cirro's or otherwise, since the person picks the actual file directly.
 
-**Eight columns on the form, not six**: `patient, sample, sex, status, bam, bai, cram, crai`
-— `bam`/`bai` and `cram`/`crai` as two separate column pairs, not one generic pair
-(`§11.2`'s Groovy-level alias accepts either). **Tried the single-pair version first** (one
-`cram` cell with `pattern: \.(bam|cram)$`, one `crai` cell matching both index suffixes)
-and reverted after testing the real form — but the real cause, confirmed across two
-different real datasets, turned out to be unrelated to column naming or pattern design at
-all: **Cirro's "populate from folder" auto-fill does not sort files into columns by
-pattern in the first place.** It lists every file found in the picked folder as its own
-row under the *first* file-type column declared in the schema, full stop — on one dataset
-this put a `.bam.bai` under "Aligned BAM" as a spurious row instead of pairing it into
-`crai`/`bai` on the same row as its `.bam`; on a second, unrelated dataset it put a GATK
-BQSR `.table` file (not an alignment file at all) under the same "Aligned BAM" column.
-Splitting into two literal pairs was a reasonable first hypothesis but doesn't fix this —
-kept anyway since it's still the right schema for aliasing BAM/CRAM at the Groovy level,
-just not a fix for the auto-fill behavior itself.
+**Six columns on the form**: `patient, sample, sex, status, cram, crai` — one generic
+file/index pair (`pattern: \.(cram|bam)$` / `\.(cram\.crai|bam\.bai)$`), matching §11.2's
+Groovy-level acceptance of either format.
+
+**A detour, tried and reverted**: split `cram`/`crai` into two separate column pairs,
+`bam`/`bai` and `cram`/`crai`, hoping Cirro's "populate from folder" auto-fill would use the
+literal column names to pair a data file with its index. It didn't — confirmed across two
+different real datasets that the real cause was unrelated to column naming or pattern
+design at all: **Cirro's auto-fill does not sort files into columns by pattern in the first
+place.** It lists every file found in the picked folder as its own row under the *first*
+file-type column declared in the schema, full stop — on one dataset this put a `.bam.bai`
+under "Aligned BAM" as a spurious row instead of pairing it into `crai`/`bai` on the same
+row as its `.bam`; on a second, unrelated dataset it put a GATK BQSR `.table` file (not an
+alignment file at all) under the same "Aligned BAM" column. With the real fix turning out
+to be `defaultSourceFile` (below), not column design, the split bought nothing and was
+collapsed back to the single generic pair — simpler everywhere else it touches
+(`samplesheet_to_pairs/main.nf`'s row validation, the README/SPEC prose, the nf-test
+fixture) for no loss of function.
 
 **The actual fix: `defaultSourceFile`.** Set to `"samplesheet.csv"` on the `structuredInputs`
 entry, this tells Cirro's launch form that browsing to a dataset containing a file by that
@@ -849,7 +849,7 @@ input dataset prepared with a `samplesheet.csv` alongside its BAM/CRAM files pop
 launch-form table correctly. **Confirmed live**: wrote a `samplesheet.csv` (paths relative
 to the dataset's own `data/` root, e.g. `data/<sample>.bam`) onto a real test dataset and
 browsing to it on the launch form populated both rows correctly — `patient`, `sample`,
-`sex`, `status`, and the right `bam`/`bai` file per row, no manual correction needed.
+`sex`, `status`, and the right `cram`/`crai` file per row, no manual correction needed.
 
 This still leaves the `samplesheet.csv` itself as something someone has to assemble and
 keep current by hand for each input dataset — the persistent, auto-accumulating project

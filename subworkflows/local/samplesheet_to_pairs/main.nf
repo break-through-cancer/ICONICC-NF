@@ -94,22 +94,22 @@ def validateSamplesheetRow(row) {
     if (!(row.status in ['0', '1'])) {
         error "Samplesheet row '${row.sample}': status must be '0' or '1', got '${row.status}'"
     }
-    // 'bam'/'bai' are accepted as aliases for 'cram'/'crai' -- the Cirro-side launch form
-    // (SPEC.md §13.2) offers separate bam/bai and cram/crai column pairs so its own
-    // auto-populate-from-folder feature can pair a data file with its index (it has no
-    // generic mechanism for that; it's keyed to these literal column-name pairs), but
-    // downstream nothing cares which pair a row came from -- GATK/Parabricks detect the
-    // actual format from the file's own header (SPEC.md §11.2), not its name.
-    def cram_path = row.cram ?: row.bam
-    def crai_path = row.crai ?: row.bai
-    if (!cram_path) error "Samplesheet row '${row.sample}' missing 'cram' or 'bam'"
-    if (!crai_path) error "Samplesheet row '${row.sample}' missing 'crai' or 'bai'"
+    // 'cram'/'crai' are column-name conventions from production's sarek_align/
+    // parabricks_bqsr lineage, not a format check: GATK/Parabricks detect BAM vs. CRAM
+    // from the file's own header (SPEC.md §11.2), not its name or extension, so a
+    // '.bam'+'.bam.bai' pair works exactly like a '.cram'+'.cram.crai' pair here. Cirro's
+    // launch form (SPEC.md §13.2) offers these as one generic file/index picker rather
+    // than splitting into separate bam/cram columns -- Cirro's own auto-populate-from-
+    // folder feature doesn't pair files by pattern at all, so a column split bought
+    // nothing there, and a single pair is simpler for every other consumer.
+    if (!row.cram) error "Samplesheet row '${row.sample}' missing 'cram'"
+    if (!row.crai) error "Samplesheet row '${row.sample}' missing 'crai'"
 
     def status = row.status.toInteger()
 
     def meta = [ patient: row.patient, sample: row.sample, sex: row.sex, status: status ]
-    def cram = file(resolveRelativeToProjectDir(cram_path), checkIfExists: true)
-    def crai = file(resolveRelativeToProjectDir(crai_path), checkIfExists: true)
+    def cram = file(resolveRelativeToProjectDir(row.cram), checkIfExists: true)
+    def crai = file(resolveRelativeToProjectDir(row.crai), checkIfExists: true)
     [ meta, cram, crai ]
 }
 
