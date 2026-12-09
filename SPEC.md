@@ -388,32 +388,43 @@ samplesheet a human curated directly than for a preprocessing script auto-pairin
 CSV, one row per sample:
 
 ```
-patient,sample,sex,status,cram,crai,joint_vcf,joint_vcf_index
-PT01,PT01_normal,female,0,s3://.../PT01_normal.recal.cram,s3://.../PT01_normal.recal.cram.crai,,
-PT01,PT01_tumor_A,female,1,s3://.../PT01_tumor_A.recal.cram,s3://.../PT01_tumor_A.recal.cram.crai,s3://.../PT01_tumor_A_vs_PT01_normal.vcf.gz,s3://.../PT01_tumor_A_vs_PT01_normal.vcf.gz.tbi
-PT01,PT01_tumor_B,female,1,s3://.../PT01_tumor_B.recal.cram,s3://.../PT01_tumor_B.recal.cram.crai,s3://.../PT01_tumor_B_vs_PT01_normal.vcf.gz,s3://.../PT01_tumor_B_vs_PT01_normal.vcf.gz.tbi
+patient,sample,sex,status,cram,crai
+PT01,PT01_normal,female,0,s3://.../PT01_normal.recal.cram,s3://.../PT01_normal.recal.cram.crai
+PT01,PT01_tumor_A,female,1,s3://.../PT01_tumor_A.recal.cram,s3://.../PT01_tumor_A.recal.cram.crai
+PT01,PT01_tumor_B,female,1,s3://.../PT01_tumor_B.recal.cram,s3://.../PT01_tumor_B.recal.cram.crai
 ```
+
+**Corrected** (`joint_vcf`/`joint_vcf_index` removed): a stale assumption carried over from an
+earlier design, caught while reworking the Cirro launch mechanism (§13.2). `main.nf:133` shows
+the pipeline computes `joint_vcf_ch` itself from `JOINT_GENOTYPING.out.joint_vcf` — nothing in
+`validateSamplesheetRow` (`subworkflows/local/samplesheet_to_pairs/main.nf`) reads a `joint_vcf`
+column, and neither `assets/samplesheet.csv` nor the README's schema table ever had one. The six
+columns below are the actual, current contract.
 
 - `patient`, `sample`, `sex` (`male`/`female`, matching the WDL's existing convention —
   not sarek's `XX`/`XY`, to avoid a needless translation layer downstream in the R scripts,
   which already expect `male`/`female`), `status` (`0`=normal, `1`=tumor): required on every
   row, sarek-identical semantics.
-- `cram`/`crai`: required on every row — the `sarek_align` output this pipeline has always
-  consumed (SPEC.md §1, §5).
-- `joint_vcf`/`joint_vcf_index`: **required on tumor rows, ignored on normal rows.**
-  Transitional — joint-genotyping is pairwise per patient (§5: "feed it just the one
-  patient's two samples per pipeline run", not cohort-wide), so a patient with 3 tumors
-  needs 3 separate joint-genotyping runs today, one per tumor row, each against the shared
-  normal. Once Phase 2 (§5) is built, these two columns are computed by the pipeline instead
-  of supplied, and disappear from the schema — the schema is expected to change again then,
-  not a stable long-term contract.
+- `cram`/`crai`: required on every row. **Column names are a convention, not a format
+  check**: the samplesheet parser only verifies the path is non-empty, and every consumer
+  downstream (`GATK -I`/`--read-index`, Parabricks' `--in-bam`) detects BAM vs. CRAM from
+  the file's own header, not its name or extension — confirmed directly in the code
+  (`modules/local/collect_read_counts.nf`, `modules/nf-core/parabricks/haplotypecaller/main.nf`)
+  and by an offline `nf-test` (`tests/subworkflows/samplesheet_to_pairs.nf.test`) running a
+  `.bam`+`.bam.bai` pair through these same columns end-to-end through
+  `SAMPLESHEET_TO_PAIRS`. The `sarek_align` output this pipeline has always consumed is CRAM
+  (SPEC.md §1, §5); BAM is accepted for ad hoc or externally sourced alignments. A brief
+  detour split this into separate `bam`/`bai` and `cram`/`crai` column pairs on the Cirro
+  form, hoping it would let Cirro's auto-populate-from-folder feature pair a data file with
+  its index — see §13.2 for why that hope didn't pan out and the columns were collapsed back
+  to one generic pair.
 
 Schema validation (**resolved**): hand-rolled Groovy inside the `SAMPLESHEET_TO_PAIRS`
 subworkflow (`subworkflows/local/samplesheet_to_pairs/main.nf`), not a JSON-Schema file.
 The sheet is read with plain `.splitCsv(header: true)` and each row passes through a
 `validateSamplesheetRow()` helper that hard-errors, naming the offending row, on a missing
-`patient`/`sample`/`cram`/`crai`, a `sex` outside `male`/`female`, a `status` outside
-`0`/`1`, or a tumor row missing `joint_vcf`/`joint_vcf_index`. The pair-level checks
+`patient`/`sample`/`cram`/`crai`, a `sex` outside `male`/`female`, or a `status` outside
+`0`/`1`. The pair-level checks
 (>1 normal per patient, a tumor with no matching normal, tumor/normal sex mismatch, and a
 samplesheet yielding zero pairs at all) live in the same file. Sarek's
 `assets/schema_input.json` + `nextflow_schema.json` + nf-schema route was considered and
@@ -786,7 +797,85 @@ as its sole Cirro parent process. `sarek_align` is not declared as a parent dire
 every real input to this pipeline has gone through BQSR+optional quantization first, so
 there is no supported path that skips `parabricks_bqsr`.
 
-### 13.2 Samplesheet assembly (`preprocess.py`)
+### 13.2 Samplesheet assembly — `structuredInputs`, not `preprocess.py`
+
+**Superseded.** The original design (below, kept for its own history) built the
+samplesheet server-side from two Cirro-native sources — `ds.files` (the selected input
+dataset's own file listing) and `ds.samplesheet` (Cirro's per-sample metadata table) —
+joined by a hand-written `preprocess.py`. That mechanism depends on Cirro's own
+file-to-sample association already having happened for the selected input dataset, which
+turned out not to be reliable: it worked for `parabricks_bqsr`'s own flat output shape,
+but broke — confirmed by two live, reproducible failures (`ValueError: No indexed
+recalibrated CRAM/BAM found under preprocessing/recalibrated/<sample>/...`, `ds.files`
+coming back empty) — the moment the input files sat under a nested
+`preprocessing/recalibrated/<sample>/` layout staged any other way (tried both as a
+`Files`/`custom_dataset` ingest type and as `ingest_aligned_bam`). Reading the installed
+`cirro` SDK (`cirro/helpers/preprocess_dataset.py`) confirmed why: `ds.files` comes from
+`config/files.csv`, which Cirro populates from its own internal sample/file association
+at ingest time — not from a raw listing of what's actually in the dataset — so a
+preprocess script has no way to work around an ingest type that doesn't associate files
+to samples, regardless of how correct its own path-matching regex is.
+
+**New design**: the launch form's `input` field becomes a `structuredInputs` samplesheet
+table instead, with one row per sample, each file cell a picker over the whole project
+(`format: file-path`) — there is no file-to-sample association to depend on at all,
+Cirro's or otherwise, since the person picks the actual file directly.
+
+**Six columns on the form**: `patient, sample, sex, status, cram, crai` — one generic
+file/index pair (`pattern: \.(cram|bam)$` / `\.(cram\.crai|bam\.bai)$`), matching §11.2's
+Groovy-level acceptance of either format.
+
+**A detour, tried and reverted**: split `cram`/`crai` into two separate column pairs,
+`bam`/`bai` and `cram`/`crai`, hoping Cirro's "populate from folder" auto-fill would use the
+literal column names to pair a data file with its index. It didn't — confirmed across two
+different real datasets that the real cause was unrelated to column naming or pattern
+design at all: **Cirro's auto-fill does not sort files into columns by pattern in the first
+place.** It lists every file found in the picked folder as its own row under the *first*
+file-type column declared in the schema, full stop — on one dataset this put a `.bam.bai`
+under "Aligned BAM" as a spurious row instead of pairing it into `crai`/`bai` on the same
+row as its `.bam`; on a second, unrelated dataset it put a GATK BQSR `.table` file (not an
+alignment file at all) under the same "Aligned BAM" column. With the real fix turning out
+to be `defaultSourceFile` (below), not column design, the split bought nothing and was
+collapsed back to the single generic pair — simpler everywhere else it touches
+(`samplesheet_to_pairs/main.nf`'s row validation, the README/SPEC prose, the nf-test
+fixture) for no loss of function.
+
+**The actual fix: `defaultSourceFile`.** Set to `"samplesheet.csv"` on the `structuredInputs`
+entry, this tells Cirro's launch form that browsing to a dataset containing a file by that
+exact name should read it directly as the table's rows, rather than scanning the folder's
+files and guessing. This is a different code path from the broken auto-fill above — it
+reads an already-correct CSV's literal values, no per-file role inference involved — so an
+input dataset prepared with a `samplesheet.csv` alongside its BAM/CRAM files populates the
+launch-form table correctly. **Confirmed live**: wrote a `samplesheet.csv` (paths relative
+to the dataset's own `data/` root, e.g. `data/<sample>.bam`) onto a real test dataset and
+browsing to it on the launch form populated both rows correctly — `patient`, `sample`,
+`sex`, `status`, and the right `cram`/`crai` file per row, no manual correction needed.
+
+This still leaves the `samplesheet.csv` itself as something someone has to assemble and
+keep current by hand for each input dataset — the persistent, auto-accumulating project
+Sheet envisioned in §15.4 (so nobody maintains that CSV manually) remains a separate, open
+piece of work, not something `defaultSourceFile` does on its own.
+
+This also retires the "two places, same rules" validation-duplication tradeoff the old
+design accepted deliberately: `preprocess.py` re-implemented `SAMPLESHEET_TO_PAIRS`'s own
+pairing hard-errors (duplicate normal, orphan tumor, sex mismatch) so a bad samplesheet
+failed before Cirro launched compute. With no server-side script left to carry that copy,
+those checks live in exactly one place again — the Groovy in `SAMPLESHEET_TO_PAIRS` — at
+the cost of a bad samplesheet now failing after compute starts rather than before it, the
+same tradeoff every other `select`-mode-without-a-preprocess-script pipeline already
+makes.
+
+**Switches `cirro.input_mode` from `select` to `browse`** (§13.4): the person picks files
+directly in the form rather than choosing an input dataset first. This changes how
+everyone launches the pipeline, not just this port's own test runs — confirmed
+explicitly before making the change, not assumed to be a transparent swap.
+
+`preprocess.py` and `test_preprocess.py` are deleted outright, along with the
+`$.dataset.s3|/config/manifest.csv` mapping in `process-input.json` (replaced by
+`$.structuredInputs.samplesheet.path`). `process-compute.config` and the other launch
+parameters (`haplotypecaller_memory_gb`, `publish_*`, `*_scatter_*`) are unaffected.
+
+**Original design, kept for history:**
 
 Real precedent: `nf-core/sarek_call_variants`'s own `preprocess.py`
 (`CirroBio/Cirro-pipelines`, `nf-core/sarek_call_variants/3/`) already solves this exact
@@ -865,9 +954,13 @@ that is 100% the admin's queue-provisioning responsibility.
 
 Thin, per §2/§3's already-resolved "keep it minimal" directive: no GATK/VQSR internals
 exposed (those are pinned in code via `nextflow.config` `ext.args`, already true since
-Phase 2). The form only needs the input-dataset selector (driving §13.2's file discovery)
-and `--outdir`-equivalent Cirro plumbing — no new user-facing parameters beyond what
-`usesSampleSheet: true` and Cirro's own dataset-selection UI already provide for free.
+Phase 2). **Updated for §13.2's `structuredInputs` redesign**: the form's primary input is
+now the samplesheet table itself (`cirro.input_mode: browse`), not an input-dataset
+selector — each row's `cram`/`crai` cells are their own file pickers over the whole
+project, so there is no separate "pick a dataset first" step and no
+`usesSampleSheet`/Cirro-dataset-selection-UI free-population to rely on. The other
+launch-time parameters (`haplotypecaller_memory_gb`, `publish_*`, `*_scatter_*`) are
+unchanged by this — still the only other fields on the form.
 
 ### 13.5 Repo layout additions
 
@@ -884,13 +977,15 @@ committed, matching that real precedent exactly:
 
 ```
 .cirro/
-  process-form.json         -- thin form, §13.4
+  process-form.json         -- thin form + structuredInputs samplesheet table, §13.2/§13.4
   process-compute.config    -- GPU queue wiring, §13.3
-  process-input.json        -- --input mapped to preprocess.py's assembled CSV
+  process-input.json        -- --input mapped to $.structuredInputs.samplesheet.path
   process-output.json
-  preprocess.py             -- samplesheet assembly + validation, §13.2
-  test_preprocess.py
 ```
+
+(`preprocess.py`/`test_preprocess.py` removed — §13.2's superseded design used them to
+assemble the samplesheet server-side; `structuredInputs` now has Cirro write it directly
+from what the person picks on the form.)
 
 The parent-process linkage itself (adding ICONICC-NF's registered process id to
 `parabricks_bqsr`'s own `childProcessIds`) is consequently a manual, UI-side step in the
@@ -1197,6 +1292,13 @@ sample sheet grows automatically as subjects are processed, with no manual backf
 cohort matures. This also decouples cadence: Phase 1 runs per-subject as data arrives; Phase 2
 reruns against however much of the Sheet is accumulated when the colleague chooses to run it.
 
+**Implemented so far (§13.2): only the launch-time `structuredInputs` table itself** — each row's
+`cram`/`crai` cells are file pickers over the whole project, replacing the broken
+`preprocess.py`/select-mode auto-discovery. **Not yet built**: the persistent, importable project
+Sheet described above (so a launch still means filling the table per-run, not picking up rows
+Phase 1 itself accumulated) and the completion-sheet writer in the next paragraph — both remain
+open, see §15.7.
+
 **Writing rows is not something the pipeline does itself.** Checked against Cirro's own
 documentation (`docs.cirro.bio/apps/overview/`): a Dataset App — what a Nextflow pipeline run
 is, from Cirro's point of view — runs sandboxed inside Cirro with only the viewing user's
@@ -1322,16 +1424,15 @@ resolved.
   wrap `bin/tangent.R`/`bin/segment.R` today — but open to a coarser grouping if that proves
   simpler once the stage list (§15.4) is actually wired up.
 - **Cirro Sheet schema, for both sheets** (§15.4): exact columns for the Phase 1 launch-input
-  sheet and the Phase 1-completion/Phase-2-input sheet — not yet designed. **Found a real
-  precedent worth reconciling, not blindly copying**: this project already has a `paired_dnaseq`
-  Sheet (45 rows, `default` namespace) that looks like it's meant to serve this exact launch-input
-  role, but its actual columns — `patient_id, tumor_sample, normal_sample, tumor_fastq_1,
-  tumor_fastq_2, normal_fastq_1, normal_fastq_2, status (enum: pending/running/done/failed),
-  notes` — disagree with §11.2's documented CSV schema (`patient, sample, sex, status, cram,
-  crai, joint_vcf, joint_vcf_index`) on two points: it takes raw FASTQs, not CRAM/CRAI, and it
-  has no `sex` column at all. Worth asking which one actually reflects current practice before
-  designing the new Sheet off either — this may be an older/parallel sheet predating §11.2's
-  CRAM-based schema, or §11.2 may itself be stale.
+  sheet (a persistent, importable Sheet — distinct from the per-run `structuredInputs` table now
+  implemented, §13.2) and the Phase 1-completion/Phase-2-input sheet — not yet designed. **Partial
+  progress**: `defaultSourceFile: "samplesheet.csv"` is now wired (§13.2), so an input dataset
+  prepared with a correctly-filled `samplesheet.csv` alongside its BAM/CRAM files populates the
+  launch form without the broken per-file auto-fill — but something still has to assemble and
+  keep that CSV current for each dataset by hand. The persistent, auto-accumulating Sheet (so
+  nobody maintains it manually) is the part still open. (An earlier note here about a
+  `paired_dnaseq` Sheet in this project turned out to be test data, not a real precedent —
+  disregard.)
 - **The external completion-sheet writer** (§15.4): confirmed it cannot be a pipeline step (a
   Cirro Dataset App cannot call the Cirro API at all); needs its own small OAuth
   custom-integration app/script. **The exact SDK call is now confirmed** (see §15.4) —

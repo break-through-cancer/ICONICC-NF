@@ -41,7 +41,7 @@ full rationale in `SPEC.md` §11.
 | `sample` | always | Sample ID, unique within the samplesheet. |
 | `sex` | always | `female` or `male`. |
 | `status` | always | `0` = normal, `1` = tumor. |
-| `cram` / `crai` | always | The sample's recalibrated CRAM from `sarek_align`. |
+| `cram` / `crai` | always | The sample's recalibrated alignment and its index. Despite the column names, either CRAM or BAM is accepted (GATK/Parabricks detect the format from the file's own header, not its name or extension) — pair a `.cram` with its `.cram.crai`, or a `.bam` with its `.bam.bai`. Production input is CRAM from `sarek_align`; BAM is accepted for ad hoc or externally sourced alignments. |
 
 Pairing is derived automatically: each patient must have exactly one `status: 0`
 row, which is crossed against every one of that patient's `status: 1` rows,

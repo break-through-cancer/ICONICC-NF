@@ -1,0 +1,3 @@
+patient,sample,sex,status,cram,crai
+PT04,PT04_normal,male,0,tests/fixtures/samplesheet_to_pairs/normal.bam,tests/fixtures/samplesheet_to_pairs/normal.bam.bai
+PT04,PT04_tumor,male,1,tests/fixtures/samplesheet_to_pairs/tumor_a.bam,tests/fixtures/samplesheet_to_pairs/tumor_a.bam.bai

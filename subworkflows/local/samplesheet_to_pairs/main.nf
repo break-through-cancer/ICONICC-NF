@@ -94,6 +94,14 @@ def validateSamplesheetRow(row) {
     if (!(row.status in ['0', '1'])) {
         error "Samplesheet row '${row.sample}': status must be '0' or '1', got '${row.status}'"
     }
+    // 'cram'/'crai' are column-name conventions from production's sarek_align/
+    // parabricks_bqsr lineage, not a format check: GATK/Parabricks detect BAM vs. CRAM
+    // from the file's own header (SPEC.md §11.2), not its name or extension, so a
+    // '.bam'+'.bam.bai' pair works exactly like a '.cram'+'.cram.crai' pair here. Cirro's
+    // launch form (SPEC.md §13.2) offers these as one generic file/index picker rather
+    // than splitting into separate bam/cram columns -- Cirro's own auto-populate-from-
+    // folder feature doesn't pair files by pattern at all, so a column split bought
+    // nothing there, and a single pair is simpler for every other consumer.
     if (!row.cram) error "Samplesheet row '${row.sample}' missing 'cram'"
     if (!row.crai) error "Samplesheet row '${row.sample}' missing 'crai'"
 
